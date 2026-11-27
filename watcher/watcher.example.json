@@ -1,0 +1,31 @@
+{
+  "nvr": {"host": "192.168.1.11", "user": "viewer", "password": "CHANGE-ME"},
+  "port": 8092,
+  "torch_threads": 2,
+  "score": 0.55,
+  "loiter_seconds": 120,
+  "still_radius": 0.05,
+  "match_radius": 0.12,
+  "track_timeout": 45,
+  "crowd_count": 6,
+  "cooldown_seconds": 600,
+  "cycle_pause": 1,
+  "retention_days": 14,
+  "motion_threshold": 2.0,
+  "glazza": {"url": "http://127.0.0.1:8080", "worker_key": "ЗНАЧЕНИЕ GLAZZA_WORKER_KEY ИЗ .env"},
+  "clips": {
+    "enabled": true,
+    "clip_seconds": 30,
+    "cooldown_seconds": 120,
+    "trigger_hits": 2,
+    "queue_size": 4,
+    "cameras": ["cam01", "cam03"],
+    "ffmpeg_dir": "C:\\tools\\ffmpeg\\bin",
+    "temp_dir": "C:\\glazza\\watcher\\tmp"
+  },
+  "telegram": {"token": "TOKEN-ОТ-BOTFATHER", "chat_ids": ["-1001234567890"]},
+  "cameras": [
+    {"id": "cam01", "name": "Камера 01", "channel": 1, "ignore": [[0.30, 0.62, 0.80, 1.00]]},
+    {"id": "cam03", "name": "Камера 03", "channel": 3, "ignore": []}
+  ]
+}

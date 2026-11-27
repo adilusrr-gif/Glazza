@@ -90,3 +90,13 @@ class Review(BaseModel):
 
 class ZoneUpdate(BaseModel):
     zones: list[Zone] = Field(max_length=12)
+
+
+class WatcherEvent(BaseModel):
+    camera: str = Field(pattern=r'^[a-z][a-z0-9_]{1,39}$')
+    kind: Literal['loiter', 'crowd', 'after_hours']
+    source_id: str = Field(pattern=r'^[A-Za-z0-9_.-]{1,80}$')
+    started: float = Field(allow_inf_nan=False, gt=0)
+    persons: int = Field(ge=0, le=500)
+    detail: str = Field(default='', max_length=200)
+    snapshot: str = Field(min_length=16, max_length=2_100_000)

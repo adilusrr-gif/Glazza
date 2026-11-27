@@ -70,7 +70,7 @@ def read_video(path, profile='default', *, include_times=False):
         sampling += ',showinfo=checksum=0'
     decoded = subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-nostats', '-v', 'info' if include_times else 'error',
                               '-protocol_whitelist', 'file,pipe', '-i', str(path), '-map', '0:v:0',
-                              '-t', '120', '-vf', sampling, '-vsync', 'vfr', '-frames:v', str(limit),
+                              '-t', '120', '-vf', sampling, '-fps_mode', 'vfr', '-frames:v', str(limit),
                               '-threads:v', '1', '-f', 'rawvideo', '-pix_fmt', 'bgr24', 'pipe:1'],
                              capture_output=True, timeout=90, check=True)
     import numpy as np

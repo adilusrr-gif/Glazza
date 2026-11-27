@@ -1,7 +1,9 @@
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import secrets
@@ -25,7 +27,7 @@ from .platform import register as register_platform, check_site, modules_for
 from .config import Settings
 from .engine import Engine, seed_demo
 from .frigate import atomic_config, validate_names
-from .schemas import Camera, CameraLocation, Login, Review, ZoneUpdate
+from .schemas import Camera, CameraLocation, Login, Review, WatcherEvent, ZoneUpdate
 from .store import Store, password_hash, password_matches
 from .video import MIME_TYPES, video_suffix
 
@@ -293,6 +295,93 @@ def create_app(settings=None, background=True):
             return JSONResponse({'saved': True, 'restarted': False, 'detail': 'Конфигурация сохранена. Запустите или перезапустите контейнер Frigate.'}, status_code=202)
         return {'saved': True, 'restarted': True}
 
+    @app.post('/api/watcher/events', status_code=201)
+    def watcher_event(body: WatcherEvent, request: Request):
+        """Приём сигналов внешнего детектора поведения (отдельный процесс, ключ GLAZZA_WORKER_KEY)."""
+        writable()
+        key = request.headers.get('X-Worker-Key', '').encode('utf-8', 'ignore')
+        if not secrets.compare_digest(key, settings.worker_key.encode()):
+            raise HTTPException(403, 'Неверный ключ')
+        camera = next((c for c in store.cameras() if c['id'] == body.camera), None)
+        if not camera:
+            raise HTTPException(404, 'Камера не найдена')
+        try:
+            image = base64.b64decode(body.snapshot, validate=True)
+        except ValueError:
+            raise HTTPException(422, 'Снимок повреждён')
+        if not image.startswith(b'\xff\xd8\xff') or len(image) > 1_500_000:
+            raise HTTPException(422, 'Нужен снимок JPEG до 1,5 МБ')
+        event_id = store.event(source='watcher', source_id=body.source_id, camera=camera['id'], kind=body.kind,
+                               score=None, started=body.started, site_id=camera['site_id'],
+                               details={'persons': body.persons, 'detail': body.detail, 'has_snapshot': True})
+        folder = settings.data / 'watcher'
+        folder.mkdir(exist_ok=True)
+        (folder / f'{event_id}.jpg').write_bytes(image)
+        store.audit('watcher', 'watcher.event', event_id)
+        return {'id': event_id}
+
+    @app.post('/api/watcher/clips', status_code=202)
+    async def watcher_clip(request: Request, camera: str, start: float, duration: float):
+        """Клип с NVR от службы онлайн-нарезки: ставится в очередь проверки возможной кражи (ключ GLAZZA_WORKER_KEY)."""
+        writable()
+        key = request.headers.get('X-Worker-Key', '').encode('utf-8', 'ignore')
+        if not secrets.compare_digest(key, settings.worker_key.encode()):
+            raise HTTPException(403, 'Неверный ключ')
+        if not (math.isfinite(start) and math.isfinite(duration) and start > 0 and 1 <= duration <= 300):
+            raise HTTPException(422, 'Некорректное время или длительность клипа')
+        cam = next((c for c in store.cameras() if c['id'] == camera), None)
+        if not cam:
+            raise HTTPException(404, 'Камера не найдена')
+        if 'theft' not in modules_for(store, cam['site_id']):
+            raise HTTPException(422, 'На объекте не включён модуль возможной кражи')
+        # Мягкое ограничение очереди: служба нарезки повторит позже, анализатор обрабатывает по одному клипу.
+        if store.rows("SELECT count(*) AS n FROM jobs WHERE state IN ('queued','running')")[0]['n'] >= 8:
+            raise HTTPException(429, 'Очередь анализа занята')
+        job_id = str(uuid.uuid4())
+        folder = settings.data / 'jobs'
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (job_id + '.part')
+        size = 0
+        try:
+            with path.open('wb') as handle:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > settings.max_upload:
+                        raise HTTPException(413, 'Клип превышает лимит размера')
+                    handle.write(chunk)
+            if size < 16:
+                raise HTTPException(422, 'Клип пустой или повреждён')
+            with path.open('rb') as handle:
+                header = handle.read(4096)
+            try:
+                suffix = video_suffix(header)
+            except ValueError as error:
+                raise HTTPException(415, str(error))
+            destination = path.with_suffix(suffix)
+            path.rename(destination)
+            path = destination
+            if not store.enqueue(id=job_id, camera=camera, site_id=cam['site_id'], file=path.name,
+                                 clip_start=start, clip_end=start + duration, rolling_module='theft'):
+                raise HTTPException(429, 'Очередь анализа заполнена')
+            store.audit('watcher', 'watcher.clip', job_id)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return {'id': job_id, 'state': 'queued'}
+
+    @app.get('/api/watcher/alerts')
+    def watcher_alerts(request: Request, hours: float = 24):
+        """Новые находки «возможная кража» для службы уведомлений (ключ GLAZZA_WORKER_KEY)."""
+        key = request.headers.get('X-Worker-Key', '').encode('utf-8', 'ignore')
+        if not secrets.compare_digest(key, settings.worker_key.encode()):
+            raise HTTPException(403, 'Неверный ключ')
+        since = time.time() - min(max(hours, 0.1), 72) * 3600
+        rows = store.rows("""SELECT e.id, e.camera, e.started, e.ended, e.score, e.status, c.name AS camera_name, j.file
+            FROM events e LEFT JOIN cameras c ON c.id=e.camera
+            LEFT JOIN jobs j ON j.id=json_extract(e.details,'$.job_id')
+            WHERE e.kind='theft' AND e.source='analysis' AND e.started>? ORDER BY e.started""", (since,))
+        return rows
+
     @app.get('/api/events')
     def events(status: str | None = None, kind: str | None = None, camera: str | None = None, limit: int = 100,
                site_id: str | None = None, source: str | None = None, user=Depends(authenticated)):
@@ -426,6 +515,11 @@ def create_app(settings=None, background=True):
         if not rows:
             raise HTTPException(404)
         event = rows[0]
+        if event['source'] == 'watcher':
+            path = settings.data / 'watcher' / f"{event['id']}.jpg"
+            if kind != 'snapshot' or not path.is_file():
+                raise HTTPException(404, 'Снимок недоступен')
+            return FileResponse(path, media_type='image/jpeg')
         archive_path = None
         if event['source'] in ('analysis', 'retail_route', 'retail_multicam'):
             details = json.loads(event['details'])
