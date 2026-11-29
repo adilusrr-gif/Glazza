@@ -31,6 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from clipper import Clipper
 from notifier import Notifier
+from priority import PriorityWatch
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 # Адреса запросов к Telegram содержат токен бота: журнал httpx не должен их писать.
@@ -73,7 +74,7 @@ def ignored(box, zones):
     return any(z[0] <= cx <= z[2] and z[1] <= cy <= z[3] for z in zones)
 
 
-def save_event(cam, kind, persons, detail, frame, boxes):
+def save_event(cam, kind, persons, detail, frame, boxes, push=True):
     img = frame.copy()
     h, w = img.shape[:2]
     for x1, y1, x2, y2, _ in boxes:
@@ -85,7 +86,9 @@ def save_event(cam, kind, persons, detail, frame, boxes):
                    (time.time(), cam['name'], kind, persons, detail, name))
         db.commit()
     log.info('EVENT %s %s %s', cam['name'], kind, detail)
-    push_to_glazza(cam, kind, persons, detail, SNAPS / name, name)
+    if push:
+        push_to_glazza(cam, kind, persons, detail, SNAPS / name, name)
+    return SNAPS / name
 
 
 def push_to_glazza(cam, kind, persons, detail, path, name):
@@ -179,6 +182,11 @@ def process(cam, frame):
             fire(cam, 'after_hours', len(boxes), 'человек в кадре вне часов работы', frame, boxes)
 
 
+# Приоритетные камеры опрашиваются отдельно и чаще (priority.py); сигналы уходят только в Telegram и в базу watcher.
+prio = PriorityWatch(cfg, detect, status, clipper, notifier,
+                     lambda cam, kind, persons, detail, frame, boxes: save_event(cam, kind, persons, detail, frame, boxes, push=False))
+
+
 def worker():
     auth = httpx.DigestAuth(cfg['nvr']['user'], cfg['nvr']['password'])
     base = f"http://{cfg['nvr']['host']}"
@@ -187,6 +195,8 @@ def worker():
     with httpx.Client(auth=auth, timeout=10) as client:
         while True:
             for cam in cfg['cameras']:
+                if cam['id'] in prio.ids:
+                    continue
                 try:
                     r = client.get(f"{base}/ISAPI/Streaming/channels/{cam['channel']}01/picture")
                     r.raise_for_status()
@@ -210,13 +220,14 @@ def worker():
             time.sleep(interval)
 
 
-KINDS = {'loiter': 'Долго стоит на месте', 'crowd': 'Скопление людей', 'after_hours': 'Вне часов работы'}
+KINDS = {'loiter': 'Долго стоит на месте', 'crowd': 'Скопление людей', 'after_hours': 'Вне часов работы',
+         'suspicious_exit': 'Подозрительно: вышел мимо кассы', 'suspicious_linger': 'Подозрительно: задержался у стеллажа'}
 app = FastAPI()
 
 
 @app.get('/api/clips')
 def api_clips():
-    return {**clipper.stats, 'telegram': notifier.stats}
+    return {**clipper.stats, 'telegram': notifier.stats, 'priority': prio.stats}
 
 
 @app.get('/api/status')
@@ -258,4 +269,5 @@ td,th{{border:1px solid #ccc;padding:4px 10px}}.g{{display:flex;flex-wrap:wrap;g
 
 if __name__ == '__main__':
     threading.Thread(target=worker, daemon=True).start()
+    prio.start()
     uvicorn.run(app, host='127.0.0.1', port=int(cfg.get('port', 8092)), log_level='warning')

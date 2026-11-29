@@ -23,6 +23,20 @@
     "ffmpeg_dir": "C:\\tools\\ffmpeg\\bin",
     "temp_dir": "C:\\glazza\\watcher\\tmp"
   },
+  "priority": {
+    "enabled": false,
+    "interval": 1.0,
+    "pre_seconds": 25,
+    "post_seconds": 10,
+    "cooldown_seconds": 300,
+    "max_per_hour": 8,
+    "archive_lag_seconds": 75,
+    "cameras": {
+      "cam06": {"rule": "exit_no_pay", "exit_zone": [0, 0, 0.35, 0.65], "approach_zone": [0.35, 0.55, 0.65, 1.0],
+                "counter_zone": [0.6, 0.3, 0.85, 0.62], "staff_zone": [0.5, 0.15, 0.68, 0.36], "min_dwell": 6, "link_seconds": 5,
+                "min_score": 0.8, "min_height": 0.2}
+    }
+  },
   "telegram": {"token": "TOKEN-ОТ-BOTFATHER", "chat_ids": ["-1001234567890"]},
   "cameras": [
     {"id": "cam01", "name": "Камера 01", "channel": 1, "ignore": [[0.30, 0.62, 0.80, 1.00]]},

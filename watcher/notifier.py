@@ -58,6 +58,30 @@ class Notifier:
                 # Текст уже доставлен; повторять тревогу из-за клипа не нужно.
                 log.warning('Telegram: клип не отправлен (%s)', type(error).__name__)
 
+    def push(self, text, video=None):
+        """Разовое сообщение во все чаты: видео с подписью, а если клипа нет или он не ушёл, то обычный текст."""
+        if not self.enabled:
+            return False
+        base = f'https://api.telegram.org/bot{self.token}/'
+        delivered = False
+        for chat in self.chats:
+            try:
+                if video and Path(video).is_file() and Path(video).stat().st_size < 49_000_000:
+                    try:
+                        with Path(video).open('rb') as handle:
+                            httpx.post(base + 'sendVideo', data={'chat_id': chat, 'caption': text[:1000], 'supports_streaming': 'true'},
+                                       files={'video': (Path(video).name, handle, 'video/mp4')}, timeout=180).raise_for_status()
+                        delivered = True
+                        continue
+                    except httpx.HTTPError as error:
+                        log.warning('Telegram: видео не отправлено (%s), шлю текст', type(error).__name__)
+                httpx.post(base + 'sendMessage', json={'chat_id': chat, 'text': text}, timeout=20).raise_for_status()
+                delivered = True
+            except httpx.HTTPError as error:
+                self.stats['last_error'] = type(error).__name__
+                log.warning('Telegram: не удалось отправить (%s)', type(error).__name__)
+        return delivered
+
     def loop(self):
         while True:
             try:
